@@ -1,0 +1,109 @@
+databases:
+  - name: project-redis
+    type: redis
+    plan: free
+    maxmemoryPolicy: allkeys-lru
+
+services:
+  # ── Frontend (Static Site) ────────────────────────────────────────────────────
+  # Render builds the React app and serves it from a CDN.
+  # VITE_* env vars are baked in at build time — set them in the Render dashboard
+  # after the backend services are deployed and you have their URLs.
+  - type: web
+    name: fooddelivery-frontend
+    env: static
+    rootDir: cloudPBL-main/cloudPBL-main/frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_USER_URL
+        sync: false          # set to: https://user-service.onrender.com
+      - key: VITE_PAYMENT_URL
+        sync: false          # set to: https://payment-service.onrender.com
+      - key: VITE_DISPATCH_URL
+        sync: false          # set to: https://dispatch-service.onrender.com
+
+  # ── User Service ──────────────────────────────────────────────────────────────
+  - type: web
+    name: user-service
+    runtime: docker
+    dockerfilePath: ./user_module-main/user_module-main/Dockerfile
+    dockerContext: ./user_module-main/user_module-main
+    envVars:
+      - key: DATABASE_URL
+        value: sqlite+aiosqlite:///./user.db
+      - key: SECRET_KEY
+        generateValue: true        # Render auto-generates a secure random value
+      - key: ENVIRONMENT
+        value: production
+
+  # ── Dispatch Service ──────────────────────────────────────────────────────────
+  - type: web
+    name: dispatch-service
+    runtime: docker
+    dockerfilePath: ./cloudPBL-main/cloudPBL-main/backend/Dockerfile
+    dockerContext: ./cloudPBL-main/cloudPBL-main/backend
+
+  # ── Payment Service ───────────────────────────────────────────────────────────
+  - type: web
+    name: payment-service
+    runtime: docker
+    dockerfilePath: ./PaymentModule-main/PaymentModule-main/Dockerfile
+    dockerContext: ./PaymentModule-main/PaymentModule-main
+    envVars:
+      - key: DATABASE_URL
+        value: sqlite:///./payment.db
+      - key: CELERY_BROKER_URL
+        fromDatabase:
+          name: project-redis
+          property: connectionString
+      - key: STRIPE_SECRET_KEY
+        sync: false              # set to: sk_test_... (or sk_live_... for real payments)
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false              # set to: whsec_... (from Stripe dashboard)
+      - key: ENVIRONMENT
+        value: production
+
+  # ── Restaurant Service ────────────────────────────────────────────────────────
+  - type: web
+    name: restaurant-service
+    runtime: docker
+    dockerfilePath: ./Restaurant_service_project-main/Restaurant_service_project-main/Dockerfile
+    dockerContext: ./Restaurant_service_project-main/Restaurant_service_project-main
+    envVars:
+      - key: DATABASE_URL
+        value: ./restaurant.db
+
+  # ── Consumer Service (with embedded Celery worker) ────────────────────────────
+  # RUN_CELERY_WORKER=true embeds the worker in this web service process so we
+  # don't need a separate paid Worker plan on Render.
+  - type: web
+    name: consumer-service
+    runtime: docker
+    dockerfilePath: ./payment-success-consumer-main/payment-success-consumer-main/Dockerfile
+    dockerContext: ./payment-success-consumer-main/payment-success-consumer-main
+    envVars:
+      - key: redis_url
+        fromDatabase:
+          name: project-redis
+          property: connectionString
+      - key: database_url
+        value: sqlite:///./consumer.db
+      - key: celery_broker_url
+        fromDatabase:
+          name: project-redis
+          property: connectionString
+      - key: celery_result_backend
+        fromDatabase:
+          name: project-redis
+          property: connectionString
+      - key: restaurant_api_url
+        sync: false              # set to: https://restaurant-service.onrender.com
+      - key: dispatch_api_url
+        sync: false              # set to: https://dispatch-service.onrender.com
+      - key: RUN_CELERY_WORKER
+        value: "true"

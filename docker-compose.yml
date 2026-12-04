@@ -1,0 +1,242 @@
+services:
+  # ============================================
+  # INFRASTRUCTURE LAYER
+  # ============================================
+
+  redis:
+    image: redis:7-alpine
+    container_name: project_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - project_network
+
+  # ============================================
+  # BACKEND SERVICES
+  # ============================================
+
+  user-module:
+    build:
+      context: ./user_module-main/user_module-main
+      dockerfile: Dockerfile
+    container_name: project_user_service
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    environment:
+      DATABASE_URL: sqlite+aiosqlite:///./user.db
+      SECRET_KEY: ${SECRET_KEY:-dev-secret-key-change-in-production}
+      ENVIRONMENT: development
+      PYTHONUNBUFFERED: 1
+    ports:
+      - "8001:8000"
+    volumes:
+      - ./user_module-main/user_module-main:/app
+    networks:
+      - project_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  cloudpbl-backend:
+    build:
+      context: ./cloudPBL-main/cloudPBL-main/backend
+      dockerfile: Dockerfile
+    container_name: project_cloudpbl_backend
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+    environment:
+      PYTHONUNBUFFERED: 1
+    ports:
+      - "8002:8000"
+    volumes:
+      - ./cloudPBL-main/cloudPBL-main/backend:/app
+    networks:
+      - project_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  payment-module:
+    build:
+      context: ./PaymentModule-main/PaymentModule-main
+      dockerfile: Dockerfile
+    container_name: project_payment_service
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+    environment:
+      DATABASE_URL: sqlite:///./payment.db
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-sk_test_placeholder}
+      CELERY_BROKER_URL: redis://redis:6379
+      RESTAURANT_API_URL: http://restaurant-service:8000
+      DISPATCH_API_URL: http://cloudpbl-backend:8000
+      ENVIRONMENT: development
+      PYTHONUNBUFFERED: 1
+    ports:
+      - "8003:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./PaymentModule-main/PaymentModule-main:/app
+    networks:
+      - project_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  restaurant-service:
+    build:
+      context: ./Restaurant_service_project-main/Restaurant_service_project-main
+      dockerfile: Dockerfile
+    container_name: project_restaurant_service
+    command: uvicorn app:app --host 0.0.0.0 --port 8000 --reload
+    environment:
+      DATABASE_URL: ./restaurant.db
+      PYTHONUNBUFFERED: 1
+    ports:
+      - "8004:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./Restaurant_service_project-main/Restaurant_service_project-main:/app
+    networks:
+      - project_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  payment-success-consumer:
+    build:
+      context: ./payment-success-consumer-main/payment-success-consumer-main
+      dockerfile: Dockerfile
+    container_name: project_payment_consumer
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+    environment:
+      redis_url: redis://redis:6379
+      database_url: sqlite:///./consumer.db
+      celery_broker_url: redis://redis:6379
+      celery_result_backend: redis://redis:6379
+      restaurant_api_url: http://restaurant-service:8000
+      dispatch_api_url: http://cloudpbl-backend:8000
+      PYTHONUNBUFFERED: 1
+    ports:
+      - "8005:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+      restaurant-service:
+        condition: service_healthy
+      cloudpbl-backend:
+        condition: service_healthy
+    volumes:
+      - ./payment-success-consumer-main/payment-success-consumer-main:/app
+    networks:
+      - project_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  celery-worker:
+    build:
+      context: ./payment-success-consumer-main/payment-success-consumer-main
+      dockerfile: Dockerfile
+    container_name: project_celery_worker
+    command: celery -A celery_app worker --loglevel=info --concurrency=4
+    environment:
+      redis_url: redis://redis:6379
+      database_url: sqlite:///./consumer.db
+      celery_broker_url: redis://redis:6379
+      celery_result_backend: redis://redis:6379
+      restaurant_api_url: http://restaurant-service:8000
+      dispatch_api_url: http://cloudpbl-backend:8000
+      PYTHONUNBUFFERED: 1
+    depends_on:
+      redis:
+        condition: service_healthy
+      restaurant-service:
+        condition: service_healthy
+      cloudpbl-backend:
+        condition: service_healthy
+    volumes:
+      - ./payment-success-consumer-main/payment-success-consumer-main:/app
+    networks:
+      - project_network
+
+  celery-beat:
+    build:
+      context: ./payment-success-consumer-main/payment-success-consumer-main
+      dockerfile: Dockerfile
+    container_name: project_celery_beat
+    command: celery -A celery_app beat --loglevel=info
+    environment:
+      redis_url: redis://redis:6379
+      database_url: sqlite:///./consumer.db
+      celery_broker_url: redis://redis:6379
+      celery_result_backend: redis://redis:6379
+      restaurant_api_url: http://restaurant-service:8000
+      dispatch_api_url: http://cloudpbl-backend:8000
+      PYTHONUNBUFFERED: 1
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./payment-success-consumer-main/payment-success-consumer-main:/app
+    networks:
+      - project_network
+
+  # ============================================
+  # FRONTEND SERVICES
+  # ============================================
+
+  cloudpbl-frontend:
+    build:
+      context: ./cloudPBL-main/cloudPBL-main/frontend
+      dockerfile: Dockerfile
+    container_name: project_unified_frontend
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_API_URL: http://localhost:8001
+      VITE_API_BASE_URL: http://localhost:8001
+      VITE_PAYMENT_URL: http://localhost:8003
+      VITE_DISPATCH_URL: http://localhost:8002
+    volumes:
+      - ./cloudPBL-main/cloudPBL-main/frontend:/app
+      - /app/node_modules
+    networks:
+      - project_network
+    depends_on:
+      - cloudpbl-backend
+      - user-module
+      - payment-module
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "node -e \"require('http').get('http://localhost:5173', (res) => process.exit(res.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))\"",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  redis_data:
+
+networks:
+  project_network:
+    driver: bridge
